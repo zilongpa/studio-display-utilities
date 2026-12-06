@@ -134,18 +134,34 @@ fn find_path() -> Option<([u8; 12], [u8; 12])> {
 
     let target_of = |index: usize| -> [u8; 12] { paths[index * PATH_SIZE + 20..index * PATH_SIZE + 32].try_into().unwrap() };
     let both = |index: usize| -> ([u8; 12], [u8; 12]) { (paths[index * PATH_SIZE..index * PATH_SIZE + 12].try_into().unwrap(), target_of(index)) };
+    // Displays Windows has no EDID for. The Studio Display describes itself with DisplayID alone, which
+    // Windows does not read: until the driver is given an EDID for it, it is a nameless screen.
+    let mut nameless = Vec::new();
     for index in 0..num_paths as usize {
         let target = target_of(index);
-        // DISPLAYCONFIG_TARGET_DEVICE_NAME: edidManufactureId at +28, monitorFriendlyDeviceName (64 WCHAR) at +36
+        // DISPLAYCONFIG_TARGET_DEVICE_NAME: edidManufactureId at +28, monitorFriendlyDeviceName (64 WCHAR)
+        // at +36, monitorDevicePath (128 WCHAR) at +164
         let mut name = packet(&target, GET_TARGET_NAME, 420);
         if unsafe { DisplayConfigGetDeviceInfo(name.as_mut_ptr()) } != 0 {
             continue;
         }
+        let text = |bytes: &[u8]| -> String {
+            let units: Vec<u16> = bytes.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+            String::from_utf16_lossy(&units)
+        };
         let manufacturer = u16::from_le_bytes([name[28], name[29]]);
-        let friendly: Vec<u16> = name[36..164].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
-        if manufacturer == EDID_MANUFACTURER_APPLE || String::from_utf16_lossy(&friendly).to_lowercase().contains("studio") {
+        let friendly = text(&name[36..164]);
+        if manufacturer == EDID_MANUFACTURER_APPLE || friendly.to_lowercase().contains("studio") {
             return Some(both(index));
         }
+        if text(&name[164..420]).to_uppercase().contains("DEFAULT_MONITOR") || (manufacturer == 0 && friendly.is_empty()) {
+            nameless.push(index);
+        }
     }
-    (num_paths == 1).then(|| both(0))
+    // Not found by name: next to other monitors it is the one without an EDID, if there is just one
+    // such; else the only display there is.
+    match nameless[..] {
+        [index] => Some(both(index)),
+        _ => (num_paths == 1).then(|| both(0)),
+    }
 }
